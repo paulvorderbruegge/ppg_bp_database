@@ -68,7 +68,8 @@ extracts the height / weight rows of CHARTEVENTS (4 GB) once to `data/structured
 Defined in `src/ppg_bp_database/utils.py` and checked by `save_tables` on every conversion.
 
 - **subjects**: `subject_id, dataset, synthetic, age, sex ("male"/"female"), height_cm, weight_kg`, plus dataset-specific extra columns
-- **records**: `record_id, subject_id, dataset, synthetic, session, condition, duration_s, signals, sampling_rates_hz, wave_path`
+- **records**: `record_id, subject_id, dataset, synthetic, condition, duration_s`. The waves are in `waves/<record_id>.h5`
+  (`utils.wave_path`); the signal names and rates are in the HDF5 file.
 - **bp**: `record_id, time_s, sbp, dbp, map, method, source`. `time_s` is on the record's time axis; NaN = the value
   describes the whole record. `method` = what measured the pressure (`cuff`, `abp` = arterial line wave, `finapres`).
   `source` = how we got the value: `dataset` (given by the dataset) or `calculated` (calculated by us from a wave).
@@ -95,8 +96,13 @@ per dataset (the values may differ), so the subjects table is keyed by `(subject
 Each HDF5 signal has the attributes `fs` (Hz), `unit` and `t0` (s): sample *i* is at time `t0 + i / fs`.
 Gaps (e.g. removed segments in PulseDB) are NaN.
 
-MAP is approximated as `dbp + (sbp - dbp) / 3` for values given by a dataset without MAP; calculated values use the
-exact mean of the wave.
+`map` is only filled where it is known: calculated beats (exact mean of the wave) and pwdb (`MBP_b` of the
+simulated brachial wave). Values given only as SBP / DBP (cuff readings, MIMIC-BP labels) have `map` = NaN; it is
+never estimated with `dbp + (sbp - dbp) / 3`.
+
+Tables are linked by one key path only: `bp -> record_id -> records -> (subject_id, dataset) -> subjects` (harmonized:
+`bp -> window_id -> windows -> record_id -> records -> ...`). Columns that can be reached through this path are not
+repeated.
 
 ## Harmonization
 
@@ -112,14 +118,17 @@ uv run python scripts/harmonize.py ppgbp pttppg     # only these (the output the
 data/harmonized/<config>/
     config.json          parameters used (harmonize/config.py: CONFIGS)
     subjects.parquet     subjects with at least one window
-    windows.parquet      one row per window, no BP values
-    bp.parquet           BP rows per window: window_id, dataset, time_s, sbp, dbp, map, method, source
-    waves/<dataset>.h5   "ppg" (z-scored), "abp" (mmHg): float32 (n_windows, window_s * fs); row = windows.row
+    records.parquet      records with at least one window (same columns as data/structured)
+    windows.parquet      one row per window, no BP values: window_id, record_id, row, t_start_s, n_samples,
+                         has_abp, ppg_signal, ppg_dskew
+    bp.parquet           BP rows per window: window_id, time_s, sbp, dbp, map, method, source
+    waves.h5             "ppg" (z-scored), "abp" (mmHg): float32 (n_windows, window_s * fs); row = windows.row
     report.csv           windows kept / rejected per dataset and reason
 ```
 
 ```python
-windows = db.load_windows()                       # filter e.g. windows[windows.full_length & windows.has_abp]
+windows = db.load_windows()                       # filter e.g. windows[windows.has_abp]
+windows = db.with_records(windows)                # + dataset, subject_id, condition, synthetic
 bp = db.load_window_bp()                          # join on window_id
 arrays = db.load_window_waves(windows.iloc[:64])  # {"ppg": (64, 1250), "abp": (64, 1250)}
 ```
@@ -153,7 +162,7 @@ per-dataset code:
 - **Timed readings** (pttppg cuff at start and end): only windows within `cuff_window_s` (60 s) of a reading.
   The BP row is the nearest reading, at its time relative to the window (it can lie outside the window).
 - **Whole-record values** (pwdb; `time_s` NaN): windows tile each usable segment, each with that value.
-- **Records shorter than one window** (ppgbp 2.1 s, pwdb one beat) keep their own length: `full_length = False`,
+- **Records shorter than one window** (ppgbp 2.1 s, pwdb one beat) keep their own length:
   `n_samples` < window, and the arrays are NaN-padded. pwdb's periodic beat is tiled 3x for filtering only.
 
 **Quality** (thresholds in the config; rejected windows are counted in `report.csv`):

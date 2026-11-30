@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 import wfdb
 
-from ppg_bp_database.utils import mean_arterial_pressure, normalize_sex, prepare_out_dir, progress, save_tables, write_wave
+from ppg_bp_database.utils import normalize_sex, prepare_out_dir, progress, save_tables, wave_path, write_wave
 
 DATASET = "pwdb"
 SYNTHETIC = True
@@ -134,8 +134,7 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
         assert len(signals) == len(SITES) * len(WAVES), f"{path.name}: {len(signals)} signals"
 
         record_id = _subject_id(number)  # one record per subject
-        wave_path = f"waves/{record_id}.h5"
-        write_wave(out_dir / wave_path, signals)
+        write_wave(out_dir / wave_path(record_id), signals)
 
         rows.append({
             "record_id": record_id,
@@ -143,23 +142,20 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
             "dataset": DATASET,
             "condition": "rest",
             "duration_s": rec.sig_len / SAMPLE_RATE_HZ,  # type: ignore
-            "signals": list(signals),
-            "sampling_rates_hz": [SAMPLE_RATE_HZ] * len(signals),
-            "wave_path": wave_path,
         })
     return pd.DataFrame(rows)
 
 
 def build_bp(raw_dir: Path, records: pd.DataFrame) -> pd.DataFrame:
-    """Brachial SBP/DBP of the simulated pressure wave, one value per record (= per subject)."""
+    """Brachial SBP/DBP/MAP of the simulated pressure wave, one value per record (= per subject)."""
     haemod = _read_csv(raw_dir, HAEMOD_FILE)
     bp = pd.DataFrame({
         "record_id": [_subject_id(n) for n in haemod.index],
         "time_s": float("nan"),  # periodic beat: the value describes the whole record
         "sbp": haemod["SBP_b [mmHg]"].to_numpy(),
         "dbp": haemod["DBP_b [mmHg]"].to_numpy(),
+        "map": haemod["MBP_b [mmHg]"].to_numpy(),  # mean of the simulated brachial wave
     })
-    bp["map"] = mean_arterial_pressure(bp["sbp"], bp["dbp"])
     bp["method"] = "abp"  # simulated wave (see the synthetic column)
     bp["source"] = "dataset"
     return bp[bp["record_id"].isin(records["record_id"])]

@@ -44,7 +44,7 @@ Run record by record for each dataset (`harmonize/pipeline.py`); parameters are 
 | dataset | PPG | pressure wave |
 |---|---|---|
 | ppgbp | `ppg` (finger) | none (cuff only) |
-| pttppg | `ppg_2` (distal phalanx) | none (cuff only) |
+| pttppg | `ppg_2` (distal phalanx, infrared) | none (cuff only) |
 | bpgraphene | `ppg` (fingertip) | `finapres_bp` (Finapres, represents brachial BP) |
 | mimicbp | `ppg` (finger) | `abp` (arterial line) |
 | pulsedb | `ppg` (finger) | `abp` (arterial line) |
@@ -55,6 +55,8 @@ Run record by record for each dataset (`harmonize/pipeline.py`); parameters are 
 
   | channel | ppg_1 | ppg_2 | ppg_3 | ppg_4 | ppg_5 | ppg_6 |
   |---|---|---|---|---|---|---|
+  | site | distal | distal | distal | proximal | proximal | proximal |
+  | wavelength | red (660 nm) | infrared (880 nm) | green (537 nm) | red | infrared | green |
   | windows with dskew > 0 | 89 % | **92 %** | 97 % | 64 % | 68 % | 86 % |
 
   Example, as stored in the dataset (500 Hz, only flipped):
@@ -62,6 +64,7 @@ Run record by record for each dataset (`harmonize/pipeline.py`); parameters are 
   ![pttppg ppg_2 vs ppg_4, same window, before harmonization](figures/dskew_pttppg_raw.png)
 
   `ppg_3` is the cleanest, but its pulse has a broad top with a second peak almost as high as the first. `ppg_1` and `ppg_2` show the pulse wave more clearly (sharp systolic peak, lower second peak) and are closer to the pulse shape of the other datasets.
+  Infrared light penetrates deep into the finger and reaches the arteries that carry the pressure pulse, while green light only reaches the superficial capillaries, where the pulse is smoothed (the broad top of `ppg_3`).
   Typical window:
 
   ![pttppg ppg_2 vs ppg_3, same window, after the band-pass](figures/pttppg_channels.png)
@@ -135,7 +138,7 @@ Test set, calculated beats:
 
 **Problem.** The records range from one simulated beat (pwdb, 0.8 s) to ICU recordings of several hours (pulsedb). Pieces of signal of the same length, each with the BP values that belong to exactly that piece, are easier to compare and analyse, across records and across datasets.
 
-**Method.** Non-overlapping 10 s windows inside each usable segment (step 3), each with the BP values of its time (`harmonize/windows.py`): the beats whose onset lies inside it or the nearest cuff reading (only windows within 60 s of a reading). A record shorter than 10 s gives one window of its own length (ppgbp, pwdb; marked `full_length = False`).
+**Method.** Non-overlapping 10 s windows inside each usable segment (step 3), each with the BP values of its time (`harmonize/windows.py`): the beats whose onset lies inside it or the nearest cuff reading (only windows within 60 s of a reading). A record shorter than 10 s gives one window of its own length (ppgbp, pwdb; `n_samples` < 1250).
 
 **Why.**
 - *10 s*: PulseDB's segments are 10 s long and MIMIC-BP's 30 s segments divide evenly into three windows. 10 s holds several beats (median 13 per window on the test set) and is short enough that BP hardly changes inside it. The length is a config parameter (`window_s`).
@@ -294,7 +297,7 @@ A band-pass lets the frequencies between its two cutoffs through and removes tho
 **Method.** The PPG of every window is z-scored: its mean is subtracted and it is divided by its SD (`zscore` in `harmonize/signals.py`), so each window has mean 0 and SD 1. The pressure wave is not normalized and stays in mmHg (step 9).
 
 **Why.**
-- *Per window*: the scale also changes inside a record (e.g. sensor contact), and the window is the unit that is used later.
+- *Per window*: the scale also changes inside a record (e.g. sensor contact), and the window is the unit that is used later. The SD of a window depends slightly on where in the pulse it starts and ends (cut-off beats at the edges), but this changes it by only ~3 % (median). Within one record, the SD of different windows differs much more (median: mimicbp 3 %, pulsedb 26 %, pttppg 144 %), so one z-score per record would distort the scale of single windows more than the window timing does.
 - *z-score instead of min-max scaling (0-1)*: min-max depends on just two samples, so a single spike sets the scale of the whole window. The SD uses all samples.
 - *Cost*: the PPG amplitude is lost. Across datasets it is not comparable anyway (table above).
 
@@ -332,13 +335,14 @@ A band-pass lets the frequencies between its two cutoffs through and removes tho
 
 ### 12. Output
 
-Written to `data/harmonized/<config name>/` (`harmonize` in `harmonize/pipeline.py`); loaded with `access.load_windows`, `load_window_bp`, `load_window_waves`.
+Written to `data/harmonized/<config name>/` (`harmonize` in `harmonize/pipeline.py`); loaded with `access.load_windows`, `load_window_bp`, `load_window_waves`, `load_harmonized_records`. The tables are linked by one key path: `bp` → `window_id` → `windows` → `record_id` → `records` → (`subject_id`, `dataset`) → `subjects`.
 
 | file | content |
 |---|---|
-| `waves/<dataset>.h5` | `ppg` (z-score) and `abp` (mmHg): one row of 10 s x 125 Hz = 1250 samples per window. Shorter windows are filled with NaN after their end, `abp` is all NaN for datasets without a pressure wave. |
-| `windows.parquet` | one row per window: IDs (window, record, subject, dataset), row in the wave file, start time on the record's time axis, length, `full_length`, `has_abp`, condition, PPG channel, dskew |
-| `bp.parquet` | BP labels per window: SBP, DBP, MAP, method (cuff, arterial line, Finapres) and source (from the dataset or calculated). `time_s` is relative to the window start: beats lie inside the window, a cuff reading can lie up to 60 s before or after it, NaN = value for the whole record (pwdb). |
+| `waves.h5` | `ppg` (z-score) and `abp` (mmHg): one row of 10 s x 125 Hz = 1250 samples per window. Shorter windows are filled with NaN after their end, `abp` is all NaN for datasets without a pressure wave. |
+| `windows.parquet` | one row per window: `window_id`, `record_id`, row in the wave file, start time on the record's time axis, length (`n_samples`), `has_abp`, PPG channel, dskew. Dataset, subject and condition are in `records.parquet` |
+| `bp.parquet` | BP labels per window: SBP, DBP, MAP (only where known: calculated beats and pwdb; NaN for cuff readings and MIMIC-BP labels), method (cuff, arterial line, Finapres) and source (from the dataset or calculated). `time_s` is relative to the window start: beats lie inside the window, a cuff reading can lie up to 60 s before or after it, NaN = value for the whole record (pwdb). |
+| `records.parquet` | the records that have at least one window (dataset, subject, condition, synthetic, duration) |
 | `subjects.parquet` | the subjects that have at least one window (age, sex, height, weight, ...) |
 | `report.csv` | per dataset: windows kept, windows rejected per reason (`too_few_beats`, `ppg_flat`, `hr_mismatch`) and records skipped (`no_signal`, `record_without_bp`) |
 | `config.json` | the `HarmonizeConfig` of the run |

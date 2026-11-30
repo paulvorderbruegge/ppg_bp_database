@@ -5,7 +5,9 @@ Every dataset is written to ``data/structured/<dataset>/``:
     subjects.parquet   one row per subject      (SUBJECT_COLUMNS first, dataset-specific extras after)
     records.parquet    one row per recording    (RECORD_COLUMNS)
     bp.parquet         one row per BP value     (BP_COLUMNS); missing if the dataset has no BP values yet
-    waves/<record_id>.h5   one HDF5 file per record, one dataset per signal (attrs: fs, unit, t0)
+    waves/<record_id>.h5   one HDF5 file per record, one dataset per signal (attrs: fs, unit, t0); see wave_path
+
+Tables are linked by one key path only: bp -> record_id -> records -> (subject_id, dataset) -> subjects.
 """
 import os
 import shutil
@@ -44,19 +46,15 @@ RECORD_COLUMNS = {
     "subject_id": "string",
     "dataset": "string",
     "synthetic": "bool",      # True = simulated waves, False = measured; same value as the record's subject
-    "session": "string",      # e.g. measurement day; <NA> if the dataset has only one session per subject
     "condition": "string",    # "rest", "sit", "walk", "icu", "surgery", ...
     "duration_s": "float64",
-    "signals": "object",      # list of signal names in the HDF5 file
-    "sampling_rates_hz": "object",  # list, same order as `signals`
-    "wave_path": "string",    # relative to the dataset folder
 }
 BP_COLUMNS = {
     "record_id": "string",
     "time_s": "float64",      # time on the record's time axis; NaN = value describes the whole record
     "sbp": "float64",         # mmHg
     "dbp": "float64",
-    "map": "float64",
+    "map": "float64",         # mean pressure (of the wave over the beat / record); NaN if only SBP / DBP are known, never estimated
     "method": "string",       # what measured the pressure: "cuff", "abp" (arterial line wave), "finapres"
     "source": "string",       # "dataset" = value given by the dataset, "calculated" = calculated by us from a wave
 }
@@ -82,9 +80,9 @@ def normalize_sex(values: pd.Series) -> pd.Series:
     return values.astype(str).str.strip().str.lower().map(mapping).astype("string")
 
 
-def mean_arterial_pressure(sbp: pd.Series, dbp: pd.Series) -> pd.Series:
-    """Estimate mean arterial pressure from systolic and diastolic BP in mmHg: MAP = DBP + (SBP - DBP) / 3."""
-    return dbp + (sbp - dbp) / 3
+def wave_path(record_id: str) -> str:
+    """HDF5 file of a record, relative to its dataset folder."""
+    return f"waves/{record_id}.h5"
 
 
 def _conform(df: pd.DataFrame, columns: dict[str, str], name: str, extra_allowed: bool) -> pd.DataFrame:
@@ -123,7 +121,7 @@ def save_tables(out_dir: Path, subjects: pd.DataFrame, records: pd.DataFrame,
     assert records["record_id"].is_unique, "duplicate record_id"
     unknown = set(records["subject_id"]) - set(subjects["subject_id"])
     assert not unknown, f"records refer to unknown subjects: {sorted(unknown)[:5]}"
-    missing = [p for p in records["wave_path"] if not (out_dir / p).is_file()]
+    missing = [p for p in map(wave_path, records["record_id"]) if not (out_dir / p).is_file()]
     assert not missing, f"{len(missing)} wave files missing, e.g. {missing[0]}"
 
     out_dir.mkdir(parents=True, exist_ok=True)

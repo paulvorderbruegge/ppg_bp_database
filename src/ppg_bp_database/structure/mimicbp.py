@@ -13,7 +13,7 @@ import pandas as pd
 
 from ppg_bp_database.structure import mimic3_clinical
 from ppg_bp_database.structure.beats import bp_from_wave
-from ppg_bp_database.utils import mean_arterial_pressure, prepare_out_dir, progress, save_tables, write_wave
+from ppg_bp_database.utils import prepare_out_dir, progress, save_tables, wave_path, write_wave
 
 DATASET = "mimicbp"
 SYNTHETIC = False  # measured data
@@ -75,8 +75,7 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
 
         for i in range(N_SEGMENTS):
             record_id = _record_id(source_id, i + 1)
-            wave_path = f"waves/{record_id}.h5"
-            write_wave(out_dir / wave_path, {
+            write_wave(out_dir / wave_path(record_id), {
                 "ppg": (ppg[i], SAMPLE_RATE_HZ, "a.u.", 0.0),
                 "abp": (abp[i], SAMPLE_RATE_HZ, "mmHg", 0.0),
             })
@@ -87,9 +86,6 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
                 "dataset": DATASET,
                 "condition": "icu",
                 "duration_s": SEGMENT_SAMPLES / SAMPLE_RATE_HZ,
-                "signals": ["ppg", "abp"],
-                "sampling_rates_hz": [SAMPLE_RATE_HZ, SAMPLE_RATE_HZ],
-                "wave_path": wave_path,
             })
     return pd.DataFrame(rows)
 
@@ -110,7 +106,7 @@ def build_bp(raw_dir: Path, records: pd.DataFrame) -> pd.DataFrame:
 
     given = pd.concat(given, ignore_index=True)
     given["time_s"] = np.nan  # median over the whole 30 s segment, not a single point in time
-    given["map"] = mean_arterial_pressure(given["sbp"], given["dbp"])
+    given["map"] = np.nan  # the labels have only SBP / DBP (MAP is never estimated from them)
     given["method"] = "abp"
     given["source"] = "dataset"
     return pd.concat([given, *beats], ignore_index=True)

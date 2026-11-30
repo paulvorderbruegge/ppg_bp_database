@@ -12,7 +12,7 @@ class HarmonizeConfig:
 
     # --- windows
     fs: float = 125.0              # target rate; native rate of pulsedb / mimicbp, PPG content is far below 62.5 Hz
-    window_s: float = 10.0         # records shorter than this keep their own length (windows.full_length = False)
+    window_s: float = 10.0         # records shorter than this keep their own length (windows.n_samples < window_s * fs)
     step_s: float = 10.0           # distance between window starts; = window_s -> no overlap
     pad_s: float = 2.0             # extra signal read on both sides, so filter edge effects fall outside the window
     cuff_window_s: float = 60.0    # cuff records: only windows within this distance of a cuff reading are used

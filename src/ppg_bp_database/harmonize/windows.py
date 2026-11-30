@@ -9,7 +9,7 @@ The kind of BP values in the structured bp table decides the windowing, so there
     whole-record     (time_s NaN)                        windows tile the record; each keeps the value (time_s NaN)
 
 "Tile the record" means: tile each usable segment (segments.py) separately, so no window covers a gap.
-Records shorter than one window give a single window of their own length (full_length = False).
+Records shorter than one window give a single window of their own length (windows.n_samples < window_s * fs).
 If a record has calculated beats, its dataset-given values are not used (e.g. MIMIC-BP's 30 s medians: they do not
 describe a 10 s window; they stay in the structured table for validation).
 All times here are on the record's time axis; pipeline.py makes the BP times relative to the window start.

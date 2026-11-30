@@ -3,9 +3,10 @@
 Output:
     config.json        the HarmonizeConfig used
     subjects.parquet   subjects that have at least one window (SUBJECT_COLUMNS + dataset-specific extras)
+    records.parquet    records that have at least one window (RECORD_COLUMNS)
     windows.parquet    one row per window (WINDOW_COLUMNS), no BP values
     bp.parquet         BP rows per window (WINDOW_BP_COLUMNS); time_s relative to the window start
-    waves/<dataset>.h5 "ppg", "abp": float32 (n_windows, window_s * fs); row i = windows.row i of that dataset
+    waves.h5           "ppg", "abp": float32 (n_windows, window_s * fs); row i = the window with windows.row i
     report.csv         windows kept / rejected per dataset and reason
 
 Everything is streamed record by record, so PulseDB (millions of windows, tens of millions of beats) never has to be
@@ -28,27 +29,21 @@ from ppg_bp_database.harmonize.signals import Rejected, cut, cut_periodic, deriv
 from ppg_bp_database.harmonize.sources import Source, sources
 from ppg_bp_database.harmonize.segments import usable_segments
 from ppg_bp_database.harmonize.windows import plan_record
-from ppg_bp_database.utils import BP_COLUMNS, HARMONIZED_DIR, STRUCTURED_DIR, _conform, progress
+from ppg_bp_database.utils import BP_COLUMNS, HARMONIZED_DIR, STRUCTURED_DIR, _conform, progress, wave_path
 
+# One key path: bp -> window_id -> windows -> record_id -> records -> (subject_id, dataset) -> subjects
 WINDOW_COLUMNS = {
     "window_id": "string",
-    "dataset": "string",
-    "subject_id": "string",
     "record_id": "string",
-    "synthetic": "bool",
-    "condition": "string",
-    "row": "int64",           # row in waves/<dataset>.h5
+    "row": "int64",           # row in waves.h5
     "t_start_s": "float64",   # time of window sample 0 on the record's time axis
-    "n_samples": "int64",     # valid samples; the arrays are NaN-padded after them
-    "duration_s": "float64",  # n_samples / fs
-    "full_length": "bool",    # False = record shorter than window_s, kept at its own length
+    "n_samples": "int64",     # valid samples; < window_s * fs only for records shorter than a window (NaN-padded)
     "has_abp": "bool",        # False = abp array is all NaN (dataset has no pressure wave)
     "ppg_signal": "string",   # structured signal the PPG was taken from
     "ppg_dskew": "float64",   # skewness of the PPG derivative; > 0 = correctly oriented pulse
 }
 WINDOW_BP_COLUMNS = {
     "window_id": "string",
-    "dataset": "string",
     **{c: t for c, t in BP_COLUMNS.items() if c != "record_id"},  # time_s now relative to the window start
 }
 BATCH = 512  # windows per write
@@ -148,16 +143,14 @@ def _window(signals: dict, src: Source, start: float, n: int, config: HarmonizeC
     return ppg, abp, t_start
 
 
-def harmonize_dataset(name: str, config: HarmonizeConfig, out_dir: Path, windows_out: _ParquetAppender,
+def harmonize_dataset(name: str, config: HarmonizeConfig, waves: _WaveAppender, windows_out: _ParquetAppender,
                       bp_out: _ParquetAppender, structured_dir: Path = STRUCTURED_DIR) -> tuple[Counter, set[str]]:
-    """Harmonize one dataset: writes waves/<name>.h5 and appends to windows / bp. Returns (report counts,
-    subject IDs with windows)."""
+    """Harmonize one dataset: appends to waves / windows / bp. Returns (report counts, record IDs with windows)."""
     src = sources(config)[name]
     records = access.load_records(name, structured_dir).set_index("record_id")
     n_full = int(round(config.window_s * config.fs))
-    waves = _WaveAppender(out_dir / "waves" / f"{name}.h5", n_full, config.fs)
     report: Counter = Counter()
-    subjects: set[str] = set()
+    kept_records: set[str] = set()
     win_rows, bp_rows, ppg_buf, abp_buf = [], [], [], []
 
     def flush():
@@ -171,11 +164,8 @@ def harmonize_dataset(name: str, config: HarmonizeConfig, out_dir: Path, windows
     for record_id, rec_bp in progress(_record_bp(structured_dir / name), "records harmonized", total=len(records)):
         rec_bp = rec_bp.reset_index(drop=True)
         done.add(record_id)
-        rec = records.loc[record_id]
         wanted = {"ppg": src.ppg, **({"abp": src.abp} if src.abp else {})}
-        missing = set(wanted.values()) - set(rec["signals"])
-        assert not missing, f"{record_id}: signals {sorted(missing)} not found, has {list(rec['signals'])}"
-        path = structured_dir / name / rec["wave_path"]
+        path = structured_dir / name / wave_path(record_id)
         signals = {key: _read_signal(path, sig) for key, sig in wanted.items()}
         if src.ppg_inverted:  # orientation: flip once for the whole record (linear, so the order of steps is irrelevant)
             x, fs_in, t0 = signals["ppg"]
@@ -198,32 +188,28 @@ def harmonize_dataset(name: str, config: HarmonizeConfig, out_dir: Path, windows
                 continue
             window_id = f"{record_id}_w{k:04d}"
             win_rows.append({
-                "window_id": window_id, "dataset": name, "subject_id": rec["subject_id"], "record_id": record_id,
-                "synthetic": rec["synthetic"], "condition": rec["condition"], "row": waves.rows + len(ppg_buf),
-                "t_start_s": t_start, "n_samples": n, "duration_s": n / config.fs, "full_length": plan.full_length,
-                "has_abp": abp is not None, "ppg_signal": src.ppg, "ppg_dskew": derivative_skew(ppg),
+                "window_id": window_id, "record_id": record_id, "row": waves.rows + len(ppg_buf),
+                "t_start_s": t_start, "n_samples": n, "has_abp": abp is not None, "ppg_signal": src.ppg, "ppg_dskew": derivative_skew(ppg),
             })
             kept_pos.append(pos)
             kept_ids.append(window_id)
             kept_starts.append(t_start)
             ppg_buf.append(np.pad(ppg, (0, n_full - n), constant_values=np.nan))
             abp_buf.append(np.full(n_full, np.nan) if abp is None else np.pad(abp, (0, n_full - n), constant_values=np.nan))
-            subjects.add(rec["subject_id"])
+            kept_records.add(record_id)
             report["kept"] += 1
         if kept_pos:  # BP rows of all kept windows of this record at once (per-window pandas ops are slow)
             counts = [len(p) for p in kept_pos]
             rows = rec_bp.iloc[np.concatenate(kept_pos)].drop(columns="record_id").reset_index(drop=True)
             rows["window_id"] = np.repeat(kept_ids, counts)
-            rows["dataset"] = name
             rows["time_s"] = rows["time_s"].to_numpy() - np.repeat(kept_starts, counts)
             bp_rows.append(rows)
         if len(ppg_buf) >= BATCH:
             flush()
     flush()
-    waves.close()
     if without_bp := len(set(records.index) - done):
         report["record_without_bp"] += without_bp
-    return report, subjects
+    return report, kept_records
 
 
 def harmonize(datasets: list[str] | None = None, config: HarmonizeConfig = HarmonizeConfig(),
@@ -240,23 +226,29 @@ def harmonize(datasets: list[str] | None = None, config: HarmonizeConfig = Harmo
     out_dir.mkdir(parents=True)
     config.save(out_dir / "config.json")
 
+    waves = _WaveAppender(out_dir / "waves.h5", int(round(config.window_s * config.fs)), config.fs)
     windows_out = _ParquetAppender(out_dir / "windows.parquet", WINDOW_COLUMNS)
     bp_out = _ParquetAppender(out_dir / "bp.parquet", WINDOW_BP_COLUMNS)
-    report_rows, subject_ids = [], set()
+    report_rows, record_ids = [], set()
     try:
         for name in names:
             print(f"--- {name}")
-            report, subjects = harmonize_dataset(name, config, out_dir, windows_out, bp_out, structured_dir)
-            subject_ids |= subjects
+            report, kept = harmonize_dataset(name, config, waves, windows_out, bp_out, structured_dir)
+            record_ids |= kept
             report_rows += [{"dataset": name, "reason": r, "count": c} for r, c in sorted(report.items())]
             print(f"{name}: {report['kept']} windows kept, rejected: "
                   f"{ {r: c for r, c in report.items() if r != 'kept'} }")
     finally:
+        waves.close()
         windows_out.close()
         bp_out.close()
 
+    records = access.load_records(names, structured_dir)
+    records = records[records["record_id"].isin(record_ids)]
+    records.to_parquet(out_dir / "records.parquet", index=False)
     subjects = access.load_subjects(names, structured_dir)
-    subjects[subjects["subject_id"].isin(subject_ids)].to_parquet(out_dir / "subjects.parquet", index=False)
+    used = subjects.set_index(["subject_id", "dataset"]).index.isin(records.set_index(["subject_id", "dataset"]).index)
+    subjects[used].to_parquet(out_dir / "subjects.parquet", index=False)
     pd.DataFrame(report_rows).to_csv(out_dir / "report.csv", index=False)
     print(f"-> {out_dir}")
     return out_dir

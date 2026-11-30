@@ -11,19 +11,21 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ppg_bp_database.access import (_harmonized, load_harmonized_subjects, load_window_bp, load_window_waves,
-                                    load_windows)
+from ppg_bp_database.access import (_harmonized, load_harmonized_records, load_harmonized_subjects, load_window_bp,
+                                    load_window_waves, load_windows, with_records)
 from ppg_bp_database.utils import HARMONIZED_DIR
 
-TABLES = ("windows", "bp", "subjects")
+TABLES = ("windows", "bp", "records", "subjects")
 
 
 def load_table(name: str, config: str = "default", harmonized_dir: Path = HARMONIZED_DIR) -> pd.DataFrame:
-    """One harmonized table: "windows", "bp" or "subjects"."""
+    """One harmonized table: "windows", "bp", "records" or "subjects"."""
     if name == "windows":
         return load_windows(config, harmonized_dir=harmonized_dir)
     if name == "bp":
         return load_window_bp(config, harmonized_dir=harmonized_dir)
+    if name == "records":
+        return load_harmonized_records(config, harmonized_dir=harmonized_dir)
     if name == "subjects":
         return load_harmonized_subjects(config, harmonized_dir=harmonized_dir)
     raise ValueError(f"unknown table {name!r}, expected one of {TABLES}")
@@ -57,8 +59,8 @@ def plot_window(window: pd.Series | str, config: str = "default", start_s: float
         window = match.iloc[0]
     fs = json.loads((_harmonized(config, harmonized_dir) / "config.json").read_text())["fs"]
     arrays = load_window_waves(pd.DataFrame([window]).infer_objects(), config, harmonized_dir)
-    bp = load_window_bp(config, datasets=window["dataset"], harmonized_dir=harmonized_dir)
-    bp = bp[bp["window_id"] == window["window_id"]]
+    bp = load_window_bp(config, window_ids=[window["window_id"]], harmonized_dir=harmonized_dir)
+    condition = with_records(pd.DataFrame([window]), config, harmonized_dir, ("condition",))["condition"].iloc[0]
     beats, given = bp[bp["source"] == "calculated"], bp[bp["source"] != "calculated"]
 
     n = int(window["n_samples"])
@@ -86,7 +88,7 @@ def plot_window(window: pd.Series | str, config: str = "default", start_s: float
     axes[-1].set_xlim(start, end)
 
     part = "" if start_s is None and end_s is None else f" [{start:g}-{end:g} s]"
-    title = f"{window['window_id']}{part}  |  {window['condition']}, {len(beats)} beats"
+    title = f"{window['window_id']}{part}  |  {condition}, {len(beats)} beats"
     for _, r in given.iterrows():
         at = "" if pd.isna(r["time_s"]) else f" at {r['time_s']:+.0f} s"
         title += f"  |  {r['method']}{at}: {r['sbp']:.0f}/{r['dbp']:.0f} mmHg"

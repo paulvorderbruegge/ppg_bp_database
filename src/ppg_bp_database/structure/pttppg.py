@@ -3,8 +3,7 @@
 Raw:     data/raw/pttppg/{<record>.hea/.dat (WFDB), csv/subjects_info.csv}
 Records: one per activity (sit / walk / run) per subject, 500 Hz
 Signals: ecg (a.u.) and the six PPG channels pleth_1..6, renamed to ppg_1..6
-         (1-3: distal phalanx, 4-6: proximal phalanx; one channel per wavelength each. The README is contradictory
-         about which number is red / infrared / green, so the original numbering is kept.)
+         (1-3: distal phalanx, 4-6: proximal phalanx; 1/4 red, 2/5 infrared, 3/6 green)
 BP:      cuff readings at the start and at the end of each record
 """
 from pathlib import Path
@@ -12,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import wfdb
 
-from ppg_bp_database.utils import mean_arterial_pressure, normalize_sex, prepare_out_dir, progress, save_tables, write_wave
+from ppg_bp_database.utils import normalize_sex, prepare_out_dir, progress, save_tables, wave_path, write_wave
 
 DATASET = "pttppg"
 SYNTHETIC = False  # measured data
@@ -61,8 +60,7 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
                    for i, ch in enumerate(rec.sig_name)}
 
         record_id = f"{DATASET}_{row.record}"
-        wave_path = f"waves/{record_id}.h5"
-        write_wave(out_dir / wave_path, signals)
+        write_wave(out_dir / wave_path(record_id), signals)
 
         rows.append({
             "record_id": record_id,
@@ -70,9 +68,6 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
             "dataset": DATASET,
             "condition": row.activity,
             "duration_s": rec.sig_len / rec.fs,  # type: ignore
-            "signals": list(signals),
-            "sampling_rates_hz": [float(rec.fs)] * len(signals),  # type: ignore
-            "wave_path": wave_path,
         })
     return pd.DataFrame(rows)
 
@@ -89,7 +84,7 @@ def build_bp(raw_dir: Path, records: pd.DataFrame) -> pd.DataFrame:
                         "sbp": info["bp_sys_end"], "dbp": info["bp_dia_end"]})
 
     bp = pd.concat([start, end], ignore_index=True)
-    bp["map"] = mean_arterial_pressure(bp["sbp"], bp["dbp"])
+    bp["map"] = float("nan")  # the cuff gives only SBP / DBP (MAP is never estimated from them)
     bp["method"] = "cuff"
     bp["source"] = "dataset"
     return bp

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ppg_bp_database.utils import mean_arterial_pressure, normalize_sex, prepare_out_dir, progress, save_tables, write_wave
+from ppg_bp_database.utils import normalize_sex, prepare_out_dir, progress, save_tables, wave_path, write_wave
 
 DATASET = "ppgbp"
 SYNTHETIC = False  # measured data
@@ -64,8 +64,7 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
         data = np.array(txt.read_text().split(), dtype=float)  # one line, tab-separated, trailing tab
 
         record_id = f"{DATASET}_{subject}_{segment}"
-        wave_path = f"waves/{record_id}.h5"
-        write_wave(out_dir / wave_path, {"ppg": (data, SAMPLE_RATE_HZ, "a.u.", 0.0)})
+        write_wave(out_dir / wave_path(record_id), {"ppg": (data, SAMPLE_RATE_HZ, "a.u.", 0.0)})
 
         rows.append({
             "record_id": record_id,
@@ -73,9 +72,6 @@ def write_records(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
             "dataset": DATASET,
             "condition": "rest",
             "duration_s": len(data) / SAMPLE_RATE_HZ,
-            "signals": ["ppg"],
-            "sampling_rates_hz": [SAMPLE_RATE_HZ],
-            "wave_path": wave_path,
         })
     assert rows, f"no PPG-BP .txt files found in {raw_dir / WAVE_DIR}"
     return pd.DataFrame(rows)
@@ -87,7 +83,7 @@ def build_bp(raw_dir: Path, records: pd.DataFrame) -> pd.DataFrame:
 
     bp = records[["record_id", "subject_id"]].merge(info[["subject_id", "sbp", "dbp"]], on="subject_id")
     bp["time_s"] = 0.0  # the paper: BP was measured at the start
-    bp["map"] = mean_arterial_pressure(bp["sbp"], bp["dbp"])
+    bp["map"] = float("nan")  # the cuff gives only SBP / DBP (MAP is never estimated from them)
     bp["method"] = "cuff"
     bp["source"] = "dataset"
     return bp.drop(columns="subject_id")

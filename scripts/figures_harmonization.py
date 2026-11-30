@@ -11,7 +11,7 @@ import pandas as pd
 
 from ppg_bp_database.harmonize.pipeline import _read_signal
 from ppg_bp_database.harmonize.signals import bandpass, derivative_skew
-from ppg_bp_database.utils import PROJECT_DIR, STRUCTURED_DIR
+from ppg_bp_database.utils import PROJECT_DIR, STRUCTURED_DIR, wave_path
 
 FIG_DIR = PROJECT_DIR / "figures"
 WINDOW_S = 10.0
@@ -32,7 +32,7 @@ def dskew_example(show_s: float = 5.0) -> Path:
     records = pd.read_parquet(STRUCTURED_DIR / "pttppg" / "records.parquet")
     best = None
     for _, rec in records[records["condition"] == "sit"].iterrows():
-        path = STRUCTURED_DIR / "pttppg" / rec["wave_path"]
+        path = STRUCTURED_DIR / "pttppg" / wave_path(rec["record_id"])
         (g, fs, _), (b, _, _) = _read_signal(path, used), _read_signal(path, "ppg_4")
         g, b = -g, -b
         gf, bf = bandpass(g, fs, BAND), bandpass(b, fs, BAND)
@@ -70,8 +70,7 @@ def finapres_calibration_example(record_id: str = "bpgraphene_s3_day1_setup08_tr
     from ppg_bp_database.harmonize.segments import usable_segments
 
     config = HarmonizeConfig()
-    records = pd.read_parquet(STRUCTURED_DIR / "bpgraphene" / "records.parquet").set_index("record_id")
-    path = STRUCTURED_DIR / "bpgraphene" / records.loc[record_id, "wave_path"]
+    path = STRUCTURED_DIR / "bpgraphene" / wave_path(record_id)
     signals = {"ppg": _read_signal(path, "ppg"), "abp": _read_signal(path, "finapres_bp")}
     segments = usable_segments(signals, {"abp"}, config)
 
@@ -103,8 +102,7 @@ def _pttppg_piece(record_id: str, channel: str, t_start: float) -> tuple[np.ndar
 
     config = HarmonizeConfig()
     fs_out, n, pad = config.fs, int(config.window_s * config.fs), int(config.pad_s * config.fs)
-    records = pd.read_parquet(STRUCTURED_DIR / "pttppg" / "records.parquet").set_index("record_id")
-    x, fs, _ = _read_signal(STRUCTURED_DIR / "pttppg" / records.loc[record_id, "wave_path"], channel)
+    x, fs, _ = _read_signal(STRUCTURED_DIR / "pttppg" / wave_path(record_id), channel)
     i = int(t_start * fs_out)
     return resample(-x, fs, fs_out)[i - pad:i + n + pad], n, pad
 
@@ -166,19 +164,17 @@ def before_after_example(examples: tuple[tuple[str, str], ...] = (
     processing). Picked from a scan of the test set: windows whose stored PPG has an obvious problem (drift relative
     to pulse amplitude, high-frequency noise, negative dskew) and whose harmonized PPG is regular (autocorrelation
     > 0.75 at one beat) with dskew > 1.2."""
-    from ppg_bp_database.access import load_window_waves, load_windows
+    from ppg_bp_database.access import load_window_waves, load_windows, with_records
     from ppg_bp_database.harmonize.config import HarmonizeConfig
 
     config = HarmonizeConfig()
-    w = load_windows().set_index("window_id").loc[[e[0] for e in examples]].reset_index()
+    w = with_records(load_windows().set_index("window_id").loc[[e[0] for e in examples]].reset_index())
     ppg = load_window_waves(w)["ppg"]
     t_out = np.arange(int(config.window_s * config.fs)) / config.fs
 
     fig, axes = plt.subplots(len(w), 2, sharex=True, figsize=(11, 1.9 * len(w)))
     for (a, b), (i, win), (_, problem) in zip(axes, w.iterrows(), examples):
-        records = pd.read_parquet(STRUCTURED_DIR / win["dataset"] / "records.parquet").set_index("record_id")
-        x, fs, t0 = _read_signal(STRUCTURED_DIR / win["dataset"] / records.loc[win["record_id"], "wave_path"],
-                                 win["ppg_signal"])
+        x, fs, t0 = _read_signal(STRUCTURED_DIR / win["dataset"] / wave_path(win["record_id"]), win["ppg_signal"])
         t = t0 + np.arange(len(x)) / fs
         m = (t >= win["t_start_s"]) & (t < win["t_start_s"] + config.window_s)
         a.plot(t[m] - win["t_start_s"], x[m], lw=0.7, color="C3")

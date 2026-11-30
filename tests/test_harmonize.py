@@ -9,7 +9,7 @@ import pytest
 from ppg_bp_database import access
 from ppg_bp_database.structure.beats import bp_from_wave
 from ppg_bp_database.harmonize import HarmonizeConfig, harmonize
-from ppg_bp_database.utils import mean_arterial_pressure, save_tables, write_wave
+from ppg_bp_database.utils import save_tables, wave_path, write_wave
 from synth import abp, ppg_from_abp
 
 CONFIG = HarmonizeConfig(name="test")
@@ -21,19 +21,16 @@ def _save(root, dataset, records: list[dict], bp: pd.DataFrame, synthetic=False)
     out = root / "structured" / dataset
     rows = []
     for r in records:
-        path = f"waves/{r['record_id']}.h5"
-        write_wave(out / path, r["signals"])
+        write_wave(out / wave_path(r["record_id"]), r["signals"])
         rows.append({"record_id": r["record_id"], "subject_id": r["subject_id"], "dataset": dataset,
-                     "condition": "test", "duration_s": max(len(d) / fs for d, fs, _, _ in r["signals"].values()),
-                     "signals": list(r["signals"]), "sampling_rates_hz": [s[1] for s in r["signals"].values()],
-                     "wave_path": path})
+                     "condition": "test", "duration_s": max(len(d) / fs for d, fs, _, _ in r["signals"].values())})
     subjects = pd.DataFrame({"subject_id": sorted({r["subject_id"] for r in records}), "dataset": dataset})
     save_tables(out, subjects, pd.DataFrame(rows), bp, synthetic=synthetic)
 
 
 def _given(record_id, time_s, sbp, dbp, method):
     return pd.DataFrame({"record_id": record_id, "time_s": time_s, "sbp": sbp, "dbp": dbp,
-                         "map": mean_arterial_pressure(pd.Series(sbp), pd.Series(dbp)), "method": method,
+                         "map": np.nan, "method": method,
                          "source": "dataset"})
 
 
@@ -106,7 +103,8 @@ def harmonized(tmp_path_factory):
     h = root / "harmonized"
     return {
         "dir": h / "test",
-        "windows": access.load_windows("test", harmonized_dir=h),
+        "windows": access.with_records(access.load_windows("test", harmonized_dir=h), "test", h),
+        "records": access.load_harmonized_records("test", harmonized_dir=h),
         "bp": access.load_window_bp("test", harmonized_dir=h),
         "waves": lambda w: access.load_window_waves(w, "test", harmonized_dir=h),
         "truth": truth,
@@ -121,9 +119,9 @@ def test_shapes_and_rate(harmonized):
     w = harmonized["windows"]
     arrays = harmonized["waves"](w)
     assert arrays["ppg"].shape == arrays["abp"].shape == (len(w), int(CONFIG.window_s * FS))
-    full = w["full_length"].to_numpy()
+    full = (w["n_samples"] == 1250).to_numpy()
     assert np.isfinite(arrays["ppg"][full]).all()
-    assert (w.loc[full, "n_samples"] == 1250).all()
+    assert full.sum() > len(w) - 3           # only ppgbp and pwdb are shorter than a window
     assert set(w["dataset"]) == {"mimicbp", "pulsedb", "bpgraphene", "pttppg", "ppgbp", "pwdb"}
 
 
@@ -185,7 +183,7 @@ def test_cuff_windows_near_readings(harmonized):
 
 def test_short_records_keep_their_length(harmonized):
     w = _windows(harmonized, "ppgbp")
-    assert len(w) == 1 and not w.loc[0, "full_length"] and w.loc[0, "n_samples"] == 262
+    assert len(w) == 1 and w.loc[0, "n_samples"] == 262
     ppg = harmonized["waves"](w)["ppg"][0]
     assert np.isfinite(ppg[:262]).all() and np.isnan(ppg[262:]).all()
     bp = harmonized["bp"][harmonized["bp"]["window_id"] == w.loc[0, "window_id"]]
@@ -206,7 +204,10 @@ def test_outputs(harmonized):
     d = harmonized["dir"]
     assert HarmonizeConfig.load(d / "config.json") == CONFIG
     subjects = pd.read_parquet(d / "subjects.parquet")
-    assert set(subjects["subject_id"]) == set(harmonized["windows"]["subject_id"])
+    records = harmonized["records"]
+    assert set(records["record_id"]) == set(harmonized["windows"]["record_id"])
+    assert set(zip(subjects["subject_id"], subjects["dataset"])) == set(zip(records["subject_id"], records["dataset"]))
+    assert not {"dataset", "subject_id", "condition"} & set(pd.read_parquet(d / "windows.parquet").columns)
     assert harmonized["windows"]["window_id"].is_unique
     assert set(harmonized["bp"]["window_id"]) <= set(harmonized["windows"]["window_id"])
 

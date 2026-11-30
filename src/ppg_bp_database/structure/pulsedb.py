@@ -28,7 +28,7 @@ from mat73 import loadmat
 
 from ppg_bp_database.structure import mimic3_clinical
 from ppg_bp_database.structure.beats import bp_from_wave
-from ppg_bp_database.utils import normalize_sex, prepare_out_dir, progress, save_tables, write_wave
+from ppg_bp_database.utils import normalize_sex, prepare_out_dir, progress, save_tables, wave_path, write_wave
 
 DATASET = "pulsedb"
 SYNTHETIC = False  # measured data
@@ -139,8 +139,7 @@ def convert_file(mat_path: Path, out_dir: Path, source: str, condition: str
             signals[name] = (full, SAMPLE_RATE_HZ, unit, t0)
 
         record_id = f"{DATASET}_{source}_{mat_path.stem}_c{clip:02d}"
-        wave_path = f"waves/{record_id}.h5"
-        write_wave(out_dir / wave_path, signals)
+        write_wave(out_dir / wave_path(record_id), signals)
         beats.append(bp_from_wave(record_id, signals["abp"][0], SAMPLE_RATE_HZ, t0, "abp"))
 
         records.append({
@@ -149,9 +148,6 @@ def convert_file(mat_path: Path, out_dir: Path, source: str, condition: str
             "dataset": DATASET,
             "condition": condition,
             "duration_s": total / SAMPLE_RATE_HZ,
-            "signals": list(signals),
-            "sampling_rates_hz": [SAMPLE_RATE_HZ] * len(signals),
-            "wave_path": wave_path,
         })
 
     return subject, records, pd.concat(beats, ignore_index=True)

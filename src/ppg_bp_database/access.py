@@ -10,8 +10,11 @@
     windows = access.load_windows()                # one row per window
     bp = access.load_window_bp()                   # BP rows per window (time_s relative to the window start)
     arrays = access.load_window_waves(windows.iloc[:32])   # {"ppg": (32, n), "abp": (32, n)}
+    windows = access.with_records(windows)         # add dataset, condition, synthetic, subject_id from records
 
 Every table has the columns described in ppg_bp_database.utils (SUBJECT_COLUMNS, RECORD_COLUMNS, BP_COLUMNS).
+Tables are linked by one key path only: bp -> window_id -> windows -> record_id -> records -> (subject_id, dataset)
+-> subjects.
 """
 from pathlib import Path
 
@@ -19,7 +22,7 @@ import h5py
 import numpy as np
 import pandas as pd
 
-from ppg_bp_database.utils import BP_COLUMNS, HARMONIZED_DIR, STRUCTURED_DIR, read_wave
+from ppg_bp_database.utils import BP_COLUMNS, HARMONIZED_DIR, STRUCTURED_DIR, read_wave, wave_path
 
 Datasets = str | list[str] | None  # one dataset, several, or None = all available
 
@@ -70,7 +73,7 @@ def load_bp(datasets: Datasets = None, structured_dir: Path = STRUCTURED_DIR) ->
 
 def wave_file(record: pd.Series, structured_dir: Path = STRUCTURED_DIR) -> Path:
     """Absolute path of a record's HDF5 file (record = one row of the records table)."""
-    return structured_dir / record["dataset"] / record["wave_path"]
+    return structured_dir / record["dataset"] / wave_path(record["record_id"])
 
 
 def load_wave(record: pd.Series, channels: list[str] | None = None, start_s: float | None = None,
@@ -79,8 +82,13 @@ def load_wave(record: pd.Series, channels: list[str] | None = None, start_s: flo
     return read_wave(wave_file(record, structured_dir), channels, start_s, end_s)
 
 
+def _signal_names(path: Path) -> list[str]:
+    with h5py.File(path, "r") as f:
+        return sorted(f.keys())
+
+
 def summary(structured_dir: Path = STRUCTURED_DIR) -> pd.DataFrame:
-    """One row per converted dataset: synthetic or measured, counts, conditions and signals."""
+    """One row per converted dataset: synthetic or measured, counts, conditions and signals (of its first record)."""
     rows = []
     for name in available_datasets(structured_dir):
         records, bp = load_records(name, structured_dir), load_bp(name, structured_dir)
@@ -92,7 +100,7 @@ def summary(structured_dir: Path = STRUCTURED_DIR) -> pd.DataFrame:
             "bp_values": len(bp),
             "hours": round(records["duration_s"].sum() / 3600, 2),
             "conditions": ", ".join(sorted(records["condition"].dropna().unique())),
-            "signals": ", ".join(sorted({s for sig in records["signals"] for s in sig})),
+            "signals": ", ".join(_signal_names(wave_file(records.iloc[0], structured_dir))),  # same in every record
         })
     return pd.DataFrame(rows)
 
@@ -108,23 +116,41 @@ def _harmonized(config: str, harmonized_dir: Path) -> Path:
     return path
 
 
-def _dataset_filter(datasets: Datasets) -> list | None:
-    if datasets is None:
-        return None
-    return [("dataset", "in", [datasets] if isinstance(datasets, str) else list(datasets))]
+def load_harmonized_records(config: str = "default", datasets: Datasets = None,
+                            harmonized_dir: Path = HARMONIZED_DIR) -> pd.DataFrame:
+    """Records that have at least one harmonized window (same columns as the structured records table)."""
+    filters = None if datasets is None else [("dataset", "in", [datasets] if isinstance(datasets, str) else datasets)]
+    return pd.read_parquet(_harmonized(config, harmonized_dir) / "records.parquet", filters=filters)
 
 
 def load_windows(config: str = "default", datasets: Datasets = None,
                  harmonized_dir: Path = HARMONIZED_DIR) -> pd.DataFrame:
-    """Harmonized windows (one row per window, no BP values)."""
-    return pd.read_parquet(_harmonized(config, harmonized_dir) / "windows.parquet", filters=_dataset_filter(datasets))
+    """Harmonized windows (one row per window, no BP values). Dataset, condition etc. are in the records table
+    (see with_records)."""
+    filters = None
+    if datasets is not None:
+        record_ids = load_harmonized_records(config, datasets, harmonized_dir)["record_id"].tolist()
+        filters = [("record_id", "in", record_ids)]
+    return pd.read_parquet(_harmonized(config, harmonized_dir) / "windows.parquet", filters=filters)
 
 
-def load_window_bp(config: str = "default", datasets: Datasets = None,
+def with_records(windows: pd.DataFrame, config: str = "default", harmonized_dir: Path = HARMONIZED_DIR,
+                 columns: tuple[str, ...] = ("dataset", "subject_id", "condition", "synthetic")) -> pd.DataFrame:
+    """windows with the given columns of their record added (row order kept)."""
+    records = load_harmonized_records(config, harmonized_dir=harmonized_dir).set_index("record_id")
+    return windows.join(records[list(columns)], on="record_id")
+
+
+def load_window_bp(config: str = "default", datasets: Datasets = None, window_ids: list[str] | None = None,
                    harmonized_dir: Path = HARMONIZED_DIR) -> pd.DataFrame:
     """BP rows of the harmonized windows: per beat where possible, else cuff / whole-record value.
-    time_s is relative to the window start (NaN = describes the whole window). Join on window_id."""
-    return pd.read_parquet(_harmonized(config, harmonized_dir) / "bp.parquet", filters=_dataset_filter(datasets))
+    time_s is relative to the window start (NaN = describes the whole window). Join on window_id.
+    Optionally only the windows of some datasets or only the given window IDs."""
+    if datasets is not None:
+        ids = load_windows(config, datasets, harmonized_dir)["window_id"]
+        window_ids = ids.tolist() if window_ids is None else sorted(set(window_ids) & set(ids))
+    filters = None if window_ids is None else [("window_id", "in", list(window_ids))]
+    return pd.read_parquet(_harmonized(config, harmonized_dir) / "bp.parquet", filters=filters)
 
 
 def load_harmonized_subjects(config: str = "default", harmonized_dir: Path = HARMONIZED_DIR) -> pd.DataFrame:
@@ -136,17 +162,7 @@ def load_window_waves(windows: pd.DataFrame, config: str = "default",
                       harmonized_dir: Path = HARMONIZED_DIR) -> dict[str, np.ndarray]:
     """{"ppg": (n, samples), "abp": (n, samples)} for the given rows of the windows table, in the same order.
     PPG is z-scored, ABP in mmHg; NaN after n_samples (short records) and for the whole abp row if has_abp is False."""
-    path = _harmonized(config, harmonized_dir)
-    out: dict[str, np.ndarray] = {}
-    position = np.arange(len(windows))
-    for dataset, rows in windows.reset_index(drop=True).groupby("dataset"):
-        order = np.argsort(rows["row"].to_numpy())
-        h5_rows = rows["row"].to_numpy()[order]
-        target = position[rows.index.to_numpy()][order]
-        with h5py.File(path / "waves" / f"{dataset}.h5", "r") as f:
-            for name in ("ppg", "abp"):
-                data = f[name][h5_rows]  # type: ignore  (h5py needs increasing indices)
-                if name not in out:
-                    out[name] = np.full((len(windows), data.shape[1]), np.nan, dtype=np.float32)
-                out[name][target] = data
-    return out
+    rows = windows["row"].to_numpy()
+    h5_rows, inverse = np.unique(rows, return_inverse=True)  # h5py needs increasing, unique indices
+    with h5py.File(_harmonized(config, harmonized_dir) / "waves.h5", "r") as f:
+        return {name: f[name][h5_rows][inverse] for name in ("ppg", "abp")}  # type: ignore
