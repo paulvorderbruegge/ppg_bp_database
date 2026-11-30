@@ -44,7 +44,8 @@ def mimic3(tmp_path, monkeypatch):
         _chart(1, 11, 211, "2150-01-02 10:00:00", 85),              # heart rate, not used
         _chart(2, 22, 226730, "2165-06-02 00:00:00", 165),          # height only in the later admission
         _chart(2, 21, 226531, "2160-03-02 00:00:00", 220),          # lbs
-        _chart(3, 31, 3485, "2170-01-02 00:00:00", 160),
+        _chart(3, 31, 226730, "2170-01-02 00:00:00", 160),          # height although no admission matches
+        _chart(3, 31, 3485, "2170-01-02 00:00:00", 50),             # newborn length, not used
     ], columns=CHART_COLUMNS).to_csv(d / "CHARTEVENTS.csv.gz", index=False)
     (d / m3.RECORDS_FILE).write_text("\n".join([
         "p00/p000001/p000001-2150-01-02-10-00",
