@@ -2,8 +2,9 @@
 
     uv run python scripts/resampling_error.py           # all converted datasets
     uv run python scripts/resampling_error.py ppgbp
+    uv run python scripts/resampling_error.py --rates 50 62.5 100 125 250   # compare candidate rates
 
-Each signal the harmonization uses is resampled native -> 125 Hz -> native (same function as the pipeline) and
+Each signal the harmonization uses is resampled native -> target rate -> native (same function as the pipeline) and
 compared with the original. The error is what the downsampling lost, in % of the signal's standard deviation:
     error        whole signal
     error_band   only in the PPG band (0.5-15 Hz), i.e. what the model sees
@@ -35,7 +36,9 @@ def nrmse(a: np.ndarray, b: np.ndarray, fs: float) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("datasets", nargs="*")
-    names = parser.parse_args().datasets or available_datasets()
+    parser.add_argument("--rates", nargs="+", type=float, default=[CONFIG.fs], help="target rates in Hz")
+    args = parser.parse_args()
+    names = args.datasets or available_datasets()
 
     rows = []
     for name in names:
@@ -50,22 +53,34 @@ def main() -> None:
                 x = x[np.isfinite(x)]  # drop NaN (pwdb's last sample; gaps)
                 if src.periodic:
                     x = np.tile(x, 5)  # pwdb: one beat -> continuous signal
-                if fs == CONFIG.fs or len(x) < 3 * EDGE_S * fs:
+                if len(x) < 3 * EDGE_S * fs:
                     continue
                 x = x - x.mean()  # only the waveform matters; a large offset would distort the upsampling step
-                back = resample(resample(x, fs, CONFIG.fs), CONFIG.fs, fs)[:len(x)]
-                back_fft = fourier_resample(fourier_resample(x, round(len(x) * CONFIG.fs / fs)), len(x))
                 band = (CONFIG.ppg_band_hz[0], CONFIG.ppg_band_hz[1])
                 x_band = bandpass(x, fs, band)
-                rows.append({"dataset": name, "signal": signal, "fs_hz": fs,
-                             "error": nrmse(x, back, fs),
-                             "error_band": nrmse(x_band, bandpass(back, fs, band), fs),
-                             "error_fft": nrmse(x, back_fft, fs),
-                             "error_band_fft": nrmse(x_band, bandpass(back_fft, fs, band), fs)})
+                for rate in args.rates:
+                    if rate == fs:
+                        continue
+                    back = resample(resample(x, fs, rate), rate, fs)[:len(x)]
+                    back_fft = fourier_resample(fourier_resample(x, round(len(x) * rate / fs)), len(x))
+                    error, error_band = nrmse(x, back, fs), nrmse(x_band, bandpass(back, fs, band), fs)
+                    rows.append({"rate_hz": rate, "dataset": name, "signal": signal, "fs_hz": fs,
+                                 # what the harmonized data keeps: PPG band-passed, pressure wave as it is
+                                 "error_kept": error_band if signal == src.ppg else error,
+                                 "error": error, "error_band": error_band,
+                                 "error_fft": nrmse(x, back_fft, fs),
+                                 "error_band_fft": nrmse(x_band, bandpass(back_fft, fs, band), fs)})
 
     df = pd.DataFrame(rows)
-    print(f"native -> {CONFIG.fs:g} Hz -> native: error in % of the signal's std (median over records)\n")
-    print(df.groupby(["dataset", "signal", "fs_hz"])[["error", "error_band", "error_fft", "error_band_fft"]].median().round(2).to_string())
+    cols = ["error", "error_band", "error_fft", "error_band_fft"]
+    g = df.groupby(["rate_hz", "dataset", "signal", "fs_hz"])[cols]
+    print("native -> rate -> native: error in % of the signal's std, median / 95th percentile over records\n")
+    print(g.median().round(2).astype(str).add(" / ").add(g.quantile(0.95).round(2).astype(str)).to_string())
+
+    resampled = df[df.fs_hz != CONFIG.fs]  # datasets that the pipeline actually resamples
+    pooled = resampled.groupby("rate_hz")["error_kept"]
+    print("\npooled over all resampled signals (PPG: pulse band, pressure wave: whole signal), median / 95th percentile:\n")
+    print(pooled.median().round(2).astype(str).add(" / ").add(pooled.quantile(0.95).round(2).astype(str)).to_string())
 
 
 if __name__ == "__main__":

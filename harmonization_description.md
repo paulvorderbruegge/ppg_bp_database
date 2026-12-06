@@ -206,6 +206,13 @@ Downsampling means keeping only every n-th sample (e.g. every 4th sample for 500
   - It is the native rate of mimicbp and pulsedb, by far the largest datasets (~95 % of all windows). They stay exactly as recorded. A higher rate would only interpolate them and add no information;
   - It is high enough for the signals. The pulse wave itself lies below 15 Hz, far below 62.5 Hz. The power above 62.5 Hz in ppgbp is broadband sensor noise (it is spread over the whole range up to the native Nyquist frequency), not pulse wave.
   - It is a common rate for PPG-based BP estimation (MIMIC, PulseDB), so results can be compared with other work.
+- *Round-trip error*: each signal resampled native -> target rate -> native and compared with the original (`scripts/resampling_error.py`; PPG in the pulse band, pressure wave as is). RMS error in % of the signal's SD, median / 95th percentile over all resampled signals (ppgbp, pttppg, bpgraphene, pwdb):
+
+  | 100 Hz | **125 Hz** | 250 Hz |
+  |---|---|---|
+  | 0.10 / 0.16 % | **0.08 / 0.12 %** | 0.04 / 0.06 % |
+
+  At 125 Hz practically nothing of the signal is lost; a higher rate gains only hundredths of a percent.
 - *Anti-aliasing is needed*: taking every 4th sample of pttppg without the low-pass folds its high-frequency noise into the pulse band. After the band-pass (step 9) such a window deviates from the correctly resampled one by 0.04 SD (median of the largest deviation per window, 95th percentile 0.19 SD).
 - *Polyphase instead of FFT resampling*: `scipy.signal.resample` works in the frequency domain: Fourier transform of the whole piece, cut the spectrum at the new Nyquist frequency, inverse transform. In the middle of a long piece both methods give a similar result (difference 0.001 SD for the PPG, 0.05 mmHg for the pressure wave). But the Fourier transform treats the piece as periodic: its end is joined to its start. The jump between them, together with the sharp cut of the spectrum, causes ringing that spreads from both edges into the signal. The polyphase filter only uses its neighbouring samples (0.16 s, see below), so its edge effects stay at the edges. Measured as in step 7 (window vs. the same window from a 30 s piece, largest deviation per window, median / 95th percentile):
 

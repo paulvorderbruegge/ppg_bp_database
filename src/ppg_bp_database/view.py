@@ -47,8 +47,8 @@ def plot_window(window: pd.Series | str, config: str = "default", start_s: float
                 end_s: float | None = None, harmonized_dir: Path = HARMONIZED_DIR):
     """PPG and ABP of one window (a row of the windows table or a window_id) with its BP values. Returns the figure.
     start_s / end_s (s, relative to the window start) show only that part; they must lie inside the window.
-    Calculated beats: x = beat onset (DBP), dashed line = SBP of that beat. Values given by the dataset (cuff
-    readings, record-level values) are in the title, with their time relative to the window start if they have one."""
+    The title gives the number of calculated beats and the values given by the dataset (cuff readings, record-level
+    values), with their time relative to the window start if they have one."""
     import matplotlib.pyplot as plt
 
     if isinstance(window, str):
@@ -79,11 +79,7 @@ def plot_window(window: pd.Series | str, config: str = "default", start_s: float
     axes[0].set_ylabel("PPG (z-score)")
     if has_abp:
         axes[1].plot(t, arrays["abp"][0, i0:i1], lw=1, color="C1")
-        axes[1].plot(beats["time_s"], beats["dbp"], "kx", label="onset / DBP")
-        axes[1].hlines(beats["sbp"], beats["time_s"], beats["time_s"] + 0.3, colors="k", linestyles="--", label="SBP")
         axes[1].set_ylabel("ABP (mmHg)")
-        if not beats.empty:
-            axes[1].legend(loc="upper right", fontsize=8)
     axes[-1].set_xlabel("time in window (s)")
     axes[-1].set_xlim(start, end)
 

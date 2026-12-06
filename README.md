@@ -31,6 +31,7 @@ scripts/
     download_testset.py        laptop-sized test set (~9 GB) representative of the full datasets
     inspect_pulsedb.py         prints the structure of one PulseDB .mat file (to check the field names)
     resampling_error.py        round-trip error native -> harmonized rate -> native, per dataset
+jobs/                          LRZ Linux Cluster: link_data.sh, download_login.sh (login node), Slurm jobs (see below)
 notebooks/                     harmonized_viewer.ipynb: tables and window waves of the harmonized data
 tests/                         uv run pytest (harmonization on synthetic data)
 ```
@@ -205,6 +206,89 @@ install aria2`) to download over several connections at once; without it the scr
 
 Archives are kept after unpacking (except PPG-BP); delete them with `rm` once the conversion works.
 The converted data needs space too: e.g. `pwdb` is ~1.1 GB in `data/structured`.
+
+## LRZ Linux Cluster (CoolMUC-4)
+
+Raw data on **scratch** (large, temporary), structured + harmonized data on the **DSS** (permanent). Since late 2026
+the compute nodes have **no internet access** (LRZ security change), so everything that downloads runs on a
+**login node**; checking / unpacking / converting runs as Slurm jobs on the `serial` cluster.
+
+| step | where | what |
+|---|---|---|
+| 1-4 | login node | code, `uv sync`, links, 7-Zip |
+| 5 | login node (`nohup`) | `jobs/download_login.sh`: all downloads (~395 GB) |
+| 6 | job | `jobs/unpack_pulsedb.sh`: SHA-1 check + unpack PulseDB (636 GB) |
+| 7-8 | jobs | `jobs/structure.sh`, `jobs/harmonize.sh` -> DSS |
+
+**1. Code and environment** (login node, needs internet; the jobs later run uv offline):
+
+```bash
+ssh <user>@cool.hpc.lrz.de
+git clone <repo> ~/ppg_bp_database && cd ~/ppg_bp_database    # or git pull
+curl -LsSf https://astral.sh/uv/install.sh | sh                # uv -> ~/.local/bin (once)
+uv sync
+mkdir -p logs                                                  # Slurm writes its logs there, and fails silently without it
+```
+
+**2. Check the existing data links.** `data/` must be a normal folder with three links in it:
+
+```bash
+ls -ld data data/*          # expected: data/raw -> <scratch>, data/structured and data/harmonized -> <DSS>
+readlink -f data/*          # where they really point
+du -sh data/raw/*/          # what has already been downloaded
+```
+
+- If `data` itself is a link (an old setup): `rm data` removes only the link, never its target.
+- If `data/raw` etc. are real folders (not links) with data in them: move their contents to scratch / DSS first.
+
+**3. Create / fix the links** (repeating it is safe; existing links are replaced):
+
+```bash
+echo $SCRATCH_DSS $SCRATCH                     # scratch path (the variable name depends on the system)
+dssusrinfo all                                 # DSS containers you have access to (path /dss/dssfs0X/...)
+jobs/link_data.sh $SCRATCH_DSS/ppg_bp_raw /dss/dssfs0X/<project>/<container>/ppg_bp_database
+```
+
+**4. 7-Zip for PulseDB** (static binary, once):
+
+```bash
+mkdir -p ~/.local/bin && curl -L https://www.7-zip.org/a/7z2409-linux-x64.tar.xz | tar -xJ -C ~/.local/bin 7zz
+```
+
+Optional, for the MIMIC-III demographics (credentialed): `~/.netrc` with
+`machine physionet.org login <username> password <password>` and `chmod 600 ~/.netrc`. Without it mimic3 is skipped.
+
+**5. Download everything on the login node**, in the background (survives logout; the log is on the shared file system,
+so it can be read from any login node):
+
+```bash
+nohup nice jobs/download_login.sh > logs/download.log 2>&1 &
+tail -f logs/download.log                      # Ctrl-C only stops tail
+pgrep -af download_login                       # still running? (only on the login node it was started on: hostname)
+```
+
+This downloads ppgbp, pttppg, bpgraphene, mimicbp, pwdb (+ mimic3) completely and the PulseDB archives (388 GB,
+curl only). If it breaks off (logout is fine, but a login node reboot kills it), just start the same command again:
+complete files are skipped, broken ones resumed. Single datasets: `jobs/download_login.sh pulsedb`.
+At the end it prints `Downloads OK` or `FAILED: ...`.
+
+**6. Check + unpack PulseDB** (job, ~1-2 h): `sbatch jobs/unpack_pulsedb.sh`, log in `logs/ppg_unpack_pulsedb.<id>.out`.
+Scratch then holds ~1 TB (archives + unpacked); delete the archives once step 7 has worked for pulsedb.
+
+**7. Structure** (scratch -> DSS):
+
+```bash
+sbatch jobs/structure.sh ppgbp pttppg bpgraphene mimicbp pwdb
+sbatch --partition=serial_long --qos=cm4_serial_long --time=96:00:00 --mem=64G jobs/structure.sh pulsedb
+```
+
+**8. Harmonize** (after all structure jobs): `sbatch jobs/harmonize.sh`. Check `data/harmonized/default/report.csv`.
+
+Job status: `squeue --clusters=serial --me`; logs: `logs/<job name>.<job id>.out/.err`.
+
+Scratch deletes files that are not used for a while (see the LRZ docs); `download_login.sh` and `unpack_pulsedb.sh`
+reset the file dates to now. Run step 7 soon after the download; the raw data is not needed after step 7 (it can
+always be downloaded again), everything permanent is on the DSS.
 
 ## Usage
 

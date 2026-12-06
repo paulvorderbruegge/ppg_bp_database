@@ -11,6 +11,11 @@ set -euo pipefail
 [ $# -eq 2 ] || { sed -n 2,9p "$0"; exit 1; }
 raw=$(realpath -m "$1"); out=$(realpath -m "$2")
 cd "$(dirname "$0")/.."
+if [ -L data ] || { [ -e data ] && [ ! -d data ]; }; then
+    echo "data is a link or a file ($(ls -ld data)), but must be a normal folder holding the three links."
+    echo "Check it; if it is an old link (rm only deletes the link, not its target): rm data && $0 $*"
+    exit 1
+fi
 mkdir -p data "$raw" "$out/structured" "$out/harmonized"
 for pair in "raw:$raw" "structured:$out/structured" "harmonized:$out/harmonized"; do
     name=${pair%%:*}; target=${pair#*:}

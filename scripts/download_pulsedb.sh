@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Download PulseDB v2_0 Segment_Files (MIMIC + Vital) from Box, verify, unpack.
+#     scripts/download_pulsedb.sh               download, verify (SHA-1), unpack
+#     scripts/download_pulsedb.sh --download    only download (curl; e.g. on a login node with internet)
+#     scripts/download_pulsedb.sh --unpack      only verify + unpack (no internet needed; e.g. a compute job)
 # Fedora: sudo dnf install 7zip   (older releases: p7zip p7zip-plugins). curl, awk, sha1sum are preinstalled.
 set -euo pipefail
+mode=${1:-all}
+case $mode in all|--download|--unpack) ;; *) sed -n 2,6p "$0"; exit 1;; esac
 cd "$(dirname "$0")/.."  # project root, so it works from any folder
 mkdir -p data/raw/pulsedb/Segment_Files && cd data/raw/pulsedb/Segment_Files
+
+if [ "$mode" != --unpack ]; then
 
 # -C - resumes: just rerun the script if a download breaks
 dl() { curl -L -o "$1" -C - "$2"; }
@@ -33,6 +40,11 @@ dl PulseDB_Vital.zip.007 https://rutgers.box.com/shared/static/q0t36fikgf3pimhvn
 dl PulseDB_Vital.zip.008 https://rutgers.box.com/shared/static/ihckx2g0f981g5yz2x8v5rgwndl6yebw.008
 dl PulseDB_Vital.zip.009 https://rutgers.box.com/shared/static/y8j14h8tvi5b3du8nap9dnura1omfrk6.009
 dl PulseDB_Vital.zip.010 https://rutgers.box.com/shared/static/fu0m9tx33jkxywq32shh0g8dg3not15u.010
+fi
+if [ "$mode" = --download ]; then
+    echo "PulseDB archives downloaded. Verify + unpack: scripts/download_pulsedb.sh --unpack"
+    exit 0
+fi
 
 # SHA-1 checks (from the README), "name: hash" -> "hash  name"
 awk -F': ' '{print $2"  "$1}' <<'SUMS' | sha1sum -c -
@@ -67,8 +79,12 @@ SUMS
 # The binary is called 7zz, 7z or 7za depending on the package
 SEVENZ=$(command -v 7zz || command -v 7z || command -v 7za) || { echo "7-Zip not found"; exit 1; }
 
-# 7-Zip picks up the remaining parts (.002, .003, ...) automatically
-"$SEVENZ" x PulseDB_MIMIC.zip.001
-"$SEVENZ" x PulseDB_Vital.zip.001
+# 7-Zip picks up the remaining parts (.002, .003, ...) automatically. Both archives in parallel (zip extraction uses
+# one core each). -aoa: overwrite without asking, so a rerun after a broken unpack redoes it; -bd: no progress bar.
+"$SEVENZ" x -aoa -bd PulseDB_MIMIC.zip.001 & mimic=$!
+"$SEVENZ" x -aoa -bd PulseDB_Vital.zip.001 & vital=$!
+wait $mimic
+wait $vital
+echo "PulseDB unpacked."
 
 # Archives and unpacked files together need twice the space. Once everything is unpacked: rm PulseDB_*.zip.*
