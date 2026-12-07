@@ -2,7 +2,7 @@
 
     uv run python scripts/resampling_error.py           # all converted datasets
     uv run python scripts/resampling_error.py ppgbp
-    uv run python scripts/resampling_error.py --rates 50 62.5 100 125 250   # compare candidate rates
+    uv run python scripts/resampling_error.py --rates 25 50 125 250   # compare candidate rates
 
 Each signal the harmonization uses is resampled native -> target rate -> native (same function as the pipeline) and
 compared with the original. The error is what the downsampling lost, in % of the signal's standard deviation:
@@ -76,6 +76,11 @@ def main() -> None:
     g = df.groupby(["rate_hz", "dataset", "signal", "fs_hz"])[cols]
     print("native -> rate -> native: error in % of the signal's std, median / 95th percentile over records\n")
     print(g.median().round(2).astype(str).add(" / ").add(g.quantile(0.95).round(2).astype(str)).to_string())
+
+    kept = df.groupby(["dataset", "signal", "fs_hz", "rate_hz"])["error_kept"]
+    per_dataset = (kept.median().round(2).astype(str) + " / " + kept.quantile(0.95).round(2).astype(str))
+    print("\nper dataset (PPG: pulse band, pressure wave: whole signal), median / 95th percentile, rates as columns:\n")
+    print(per_dataset.unstack("rate_hz").fillna("-").to_string())
 
     resampled = df[df.fs_hz != CONFIG.fs]  # datasets that the pipeline actually resamples
     pooled = resampled.groupby("rate_hz")["error_kept"]

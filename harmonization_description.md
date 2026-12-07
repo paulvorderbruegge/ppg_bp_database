@@ -202,17 +202,26 @@ A window must have the same number of samples in every dataset, so all signals a
 Downsampling means keeping only every n-th sample (e.g. every 4th sample for 500 Hz -> 125 Hz). Before that, a low-pass filter (anti-aliasing filter) removes everything above 62.5 Hz, half the new rate. At 125 Hz such fast content can no longer be represented; without the filter it would show up as false slower content (aliasing). For a ratio that is not a whole number (Finapres: 200 Hz -> 125 Hz = 5/8), the signal is first brought to 5x its rate and then every 8th sample is kept.
 
 **Why.**
-- *125 Hz*:
-  - It is the native rate of mimicbp and pulsedb, by far the largest datasets (~95 % of all windows). They stay exactly as recorded. A higher rate would only interpolate them and add no information;
-  - It is high enough for the signals. The pulse wave itself lies below 15 Hz, far below 62.5 Hz. The power above 62.5 Hz in ppgbp is broadband sensor noise (it is spread over the whole range up to the native Nyquist frequency), not pulse wave.
-  - It is a common rate for PPG-based BP estimation (MIMIC, PulseDB), so results can be compared with other work.
-- *Round-trip error*: each signal resampled native -> target rate -> native and compared with the original (`scripts/resampling_error.py`; PPG in the pulse band, pressure wave as is). RMS error in % of the signal's SD, median / 95th percentile over all resampled signals (ppgbp, pttppg, bpgraphene, pwdb):
+- *Round-trip error*: each signal resampled native -> target rate -> native and compared with the original (`scripts/resampling_error.py --rates 25 50 125 250`; up to 200 records per dataset, the outer 0.5 s left out). The PPG is compared in the pulse band (0.5-15 Hz, what is kept after step 9), the pressure wave as is. RMS error in % of the signal's SD, median / 95th percentile over records:
 
-  | 100 Hz | **125 Hz** | 250 Hz |
-  |---|---|---|
-  | 0.10 / 0.16 % | **0.08 / 0.12 %** | 0.04 / 0.06 % |
+  | dataset, signal (native rate) | 25 Hz | 50 Hz | **125 Hz** | 250 Hz |
+  |---|---|---|---|---|
+  | ppgbp PPG (1000 Hz) | 1.2 / 3.1 | 0.26 / 0.56 | **0.09 / 0.18** | 0.04 / 0.14 |
+  | pttppg PPG (500 Hz) | 1.1 / 2.5 | 0.19 / 0.36 | **0.08 / 0.11** | 0.03 / 0.04 |
+  | bpgraphene PPG (1250 Hz) | 0.43 / 0.70 | 0.18 / 0.20 | **0.09 / 0.12** | 0.03 / 0.04 |
+  | bpgraphene pressure wave (200 Hz) | 0.25 / 0.32 | 0.16 / 0.19 | **0.08 / 0.09** | 0.04 / 0.05 |
+  | mimicbp PPG (125 Hz) | 0.47 / 0.92 | 0.18 / 0.22 | **0 (native)** | 0.05 / 0.09 |
+  | mimicbp pressure wave (125 Hz) | 1.9 / 6.0 | 0.36 / 1.5 | **0 (native)** | 0.09 / 0.21 |
+  | pulsedb PPG (125 Hz) | 0.76 / 1.3 | 0.18 / 0.21 | **0 (native)** | 0.05 / 0.07 |
+  | pulsedb pressure wave (125 Hz) | 2.4 / 4.6 | 1.1 / 2.1 | **0 (native)** | 0.13 / 0.22 |
+  | pwdb PPG (500 Hz) | 0.54 / 0.81 | 0.17 / 0.20 | **0.07 / 0.09** | 0.02 / 0.02 |
+  | pwdb pressure wave (500 Hz) | 4.1 / 5.3 | 0.71 / 1.5 | **0.09 / 0.11** | 0.05 / 0.06 |
 
-  At 125 Hz practically nothing of the signal is lost; a higher rate gains only hundredths of a percent.
+  mimicbp and pulsedb are not resampled by the pipeline (native 125 Hz); their rows show what another common rate would cost them.
+  - *125 / 250 Hz*: practically nothing is lost; the small remaining error comes from the anti-aliasing filter, not from lost signal.
+  - *50 Hz*: the PPG loses as little as at 125 Hz; the pressure waves lose up to ~1 % (steeper upstroke).
+  - *25 Hz*: half the rate (12.5 Hz) lies inside the pulse band, so part of the pulse wave is lost.
+- *Why 125 Hz and not lower*: ~50 Hz would keep the information too, so the rate is a trade-off. A lower rate gives smaller files. 125 Hz is the native rate of mimicbp and pulsedb (~95 % of all windows), so they need no resampling and stay exactly as recorded; it is also a common rate in other work (MIMIC, PulseDB). TODO: measure how long resampling mimicbp and pulsedb would take.
 - *Anti-aliasing is needed*: taking every 4th sample of pttppg without the low-pass folds its high-frequency noise into the pulse band. After the band-pass (step 9) such a window deviates from the correctly resampled one by 0.04 SD (median of the largest deviation per window, 95th percentile 0.19 SD).
 - *Polyphase instead of FFT resampling*: `scipy.signal.resample` works in the frequency domain: Fourier transform of the whole piece, cut the spectrum at the new Nyquist frequency, inverse transform. In the middle of a long piece both methods give a similar result (difference 0.001 SD for the PPG, 0.05 mmHg for the pressure wave). But the Fourier transform treats the piece as periodic: its end is joined to its start. The jump between them, together with the sharp cut of the spectrum, causes ringing that spreads from both edges into the signal. The polyphase filter only uses its neighbouring samples (0.16 s, see below), so its edge effects stay at the edges. Measured as in step 7 (window vs. the same window from a 30 s piece, largest deviation per window, median / 95th percentile):
 
@@ -305,7 +314,9 @@ A band-pass lets the frequencies between its two cutoffs through and removes tho
 
 **Why.**
 - *Per window*: the scale also changes inside a record (e.g. sensor contact), and the window is the unit that is used later. The SD of a window depends slightly on where in the pulse it starts and ends (cut-off beats at the edges), but this changes it by only ~3 % (median). Within one record, the SD of different windows differs much more (median: mimicbp 3 %, pulsedb 26 %, pttppg 144 %), so one z-score per record would distort the scale of single windows more than the window timing does.
-- *z-score instead of min-max scaling (0-1)*: min-max depends on just two samples, so a single spike sets the scale of the whole window. The SD uses all samples.
+- *z-score instead of min-max scaling (0-1)*: min-max scaling is set by just two samples (max and min), so a single spike squeezes all pulses of the window. The SD uses all samples and hardly changes. Example (pulsedb, two windows of one record, `scripts/normalization_comparison.py`): a short dropout (right) shrinks the pulses to 0.42x the clean window with min-max, but not with the z-score (0.97x):
+
+  ![z-score vs min-max scaling of a clean window and a window with a dropout](figures/zscore_vs_minmax.png)
 - *Cost*: the PPG amplitude is lost. Across datasets it is not comparable anyway (table above).
 
 ### 11. Compare PPG and pressure wave beat counts

@@ -1,7 +1,7 @@
 #!/bin/bash
 # One-time setup on the cluster (login node): points the project's data folders at scratch and the DSS.
 #     jobs/link_data.sh <raw dir on scratch> <output dir on the DSS>
-#     jobs/link_data.sh $SCRATCH/ppg_bp_raw /dss/dssfs0X/<project>/<container>/ppg_bp_database
+#     jobs/link_data.sh $SCRATCH/ppg_bp_raw /dss/dssfs0X/<project>/<container>/$USER/ppg_bp_database
 # creates (in the project folder)
 #     data/raw        -> <raw dir>                 downloads (download_*.sh write to data/raw/<dataset>)
 #     data/structured -> <output dir>/structured   structure.py

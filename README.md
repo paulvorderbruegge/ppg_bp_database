@@ -246,7 +246,7 @@ du -sh data/raw/*/          # what has already been downloaded
 ```bash
 echo $SCRATCH_DSS $SCRATCH                     # scratch path (the variable name depends on the system)
 dssusrinfo all                                 # DSS containers you have access to (path /dss/dssfs0X/...)
-jobs/link_data.sh $SCRATCH_DSS/ppg_bp_raw /dss/dssfs0X/<project>/<container>/ppg_bp_database
+jobs/link_data.sh $SCRATCH_DSS/ppg_bp_raw /dss/dssfs0X/<project>/<container>/$USER/ppg_bp_database   # own user folder in the container
 ```
 
 **4. 7-Zip for PulseDB** (static binary, once):
