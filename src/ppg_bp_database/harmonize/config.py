@@ -48,8 +48,8 @@ class HarmonizeConfig:
                 data[f.name] = tuple(data[f.name])
         return cls(**data)
 
-
 CONFIGS: dict[str, HarmonizeConfig] = {
     "default": HarmonizeConfig(),
     "no_bandpass": HarmonizeConfig(name="no_bandpass", ppg_band_hz=None),
+    "fs50": HarmonizeConfig(name="fs50", fs=50.0),
 }
