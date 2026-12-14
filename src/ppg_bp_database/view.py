@@ -45,7 +45,7 @@ def show(df: pd.DataFrame, n: int = 20, drop_empty: bool = True) -> None:
 
 def plot_window(window: pd.Series | str, config: str = "default", start_s: float | None = None,
                 end_s: float | None = None, harmonized_dir: Path = HARMONIZED_DIR):
-    """PPG and ABP of one window (a row of the windows table or a window_id) with its BP values. Returns the figure.
+    """PPG and ABP of one window (a row of the windows table or of explore.window_index, or a window_id) with its BP values. Returns the figure.
     start_s / end_s (s, relative to the window start) show only that part; they must lie inside the window.
     The title gives the number of calculated beats and the values given by the dataset (cuff readings, record-level
     values), with their time relative to the window start if they have one."""
@@ -58,9 +58,10 @@ def plot_window(window: pd.Series | str, config: str = "default", start_s: float
             raise KeyError(f"no window {window!r} in config {config!r}")
         window = match.iloc[0]
     fs = json.loads((_harmonized(config, harmonized_dir) / "config.json").read_text())["fs"]
-    arrays = load_window_waves(pd.DataFrame([window]).infer_objects(), config, harmonized_dir)
+    frame = pd.DataFrame([window]).infer_objects()
+    arrays = load_window_waves(frame, config, harmonized_dir)
     bp = load_window_bp(config, window_ids=[window["window_id"]], harmonized_dir=harmonized_dir)
-    condition = with_records(pd.DataFrame([window]), config, harmonized_dir, ("condition",))["condition"].iloc[0]
+    condition = with_records(frame[["record_id"]], config, harmonized_dir, ("condition",))["condition"].iloc[0]
     beats, given = bp[bp["source"] == "calculated"], bp[bp["source"] != "calculated"]
 
     n = int(window["n_samples"])
